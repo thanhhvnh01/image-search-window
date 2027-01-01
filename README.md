@@ -33,3 +33,7 @@ Cần Python 3.12 64-bit.
 powershell -ExecutionPolicy Bypass -File build.ps1   # tạo dist\ImageSearch.zip
 .venv\Scripts\python -m unittest                     # chạy test
 ```
+
+## Giấy phép
+
+Mã nguồn theo [MIT](LICENSE). Thư viện và model đi kèm có giấy phép riêng, xem [LICENSE-THIRD-PARTY.md](LICENSE-THIRD-PARTY.md).

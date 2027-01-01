@@ -12,6 +12,6 @@ Invoke-Checked $py -m PyInstaller --noconfirm --clean --log-level ERROR --window
 
 # RapidOCR's own detection/recognition models are replaced by the ones in models\
 Remove-Item "$Out\ImageSearch\_internal\rapidocr\models\PP-OCRv6_*.onnx"
-Copy-Item README.md, LICENSE-THIRD-PARTY.md "$Out\ImageSearch"
+Copy-Item README.md, LICENSE, LICENSE-THIRD-PARTY.md "$Out\ImageSearch"
 Compress-Archive -Force "$Out\ImageSearch" "$Out\ImageSearch.zip"
 '{0:N0} MB' -f ((Get-Item "$Out\ImageSearch.zip").Length / 1MB)
