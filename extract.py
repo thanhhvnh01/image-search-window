@@ -1,4 +1,5 @@
 """Turn one file into plain text. Runs inside worker processes, always without admin rights."""
+import os
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree
@@ -12,6 +13,8 @@ MIN_PAGE_CHARS = 16
 # Smaller images are icons
 MIN_IMAGE_SIDE = 64
 
+os.environ["OPENBLAS_NUM_THREADS"] = "1"  # otherwise NumPy reserves 600 MB in every worker
+
 MODELS = Path(__file__).parent / "models"
 OCR_OPTIONS = {
     "Global.log_level": "error",
@@ -24,55 +27,80 @@ OCR_OPTIONS = {
     "Det.limit_side_len": 1600,
     # Many single-threaded workers read 2-3 times more images per second than a few multi-threaded ones
     "EngineConfig.onnxruntime.intra_op_num_threads": 1,
+    "EngineConfig.openvino.inference_num_threads": 1,
 }
 
 _ocr = None
-
-
-def has_gpu():
-    """True if DirectML can really open a session on this machine."""
-    try:
-        import onnxruntime
-
-        quiet = onnxruntime.SessionOptions()
-        quiet.log_severity_level = 4
-        session = onnxruntime.InferenceSession(OCR_OPTIONS["Rec.model_path"], quiet,
-                                               providers=["DmlExecutionProvider"])
-        return "DmlExecutionProvider" in session.get_providers()
-    except Exception:  # any driver problem simply means: use the CPU
-        return False
+_engines = ["openvino", "cpu"]
 
 
 def init_worker(gpu=False):
-    """Set up a worker: low priority, one CPU thread, and the OCR device used on first need."""
+    """Set up a worker: low priority, and the OCR engines to try, best first."""
     import ctypes
 
     kernel32 = ctypes.WinDLL("kernel32")
     kernel32.GetCurrentProcess.restype = ctypes.c_void_p
     kernel32.SetPriorityClass(ctypes.c_void_p(kernel32.GetCurrentProcess()), 0x4000)  # below normal
-    OCR_OPTIONS["EngineConfig.onnxruntime.use_dml"] = gpu
+    _engines[:] = ["gpu", "openvino", "cpu"] if gpu else ["openvino", "cpu"]
+
+
+def _load(engine):
+    import cv2
+    from rapidocr import EngineType, RapidOCR
+
+    cv2.setNumThreads(1)
+    if engine == "openvino":
+        from rapidocr.inference_engine.openvino.device_config import CPUConfig
+
+        # By default OpenVINO caches work for every image size it meets: 6 GB per worker after 160
+        # images. RapidOCR has no option for this, so add it to the settings it passes on.
+        if not hasattr(CPUConfig, "original"):
+            CPUConfig.original = CPUConfig.get_config
+            CPUConfig.get_config = lambda self: {**self.original(), "CPU_RUNTIME_CACHE_CAPACITY": "0"}
+    kind = EngineType.OPENVINO if engine == "openvino" else EngineType.ONNXRUNTIME
+    return RapidOCR(params={**OCR_OPTIONS, "Det.engine_type": kind, "Cls.engine_type": kind,
+                            "Rec.engine_type": kind,
+                            # a batch pads all lines to the longest: wasted work on a CPU, but GPUs need batches
+                            "Rec.rec_batch_num": 6 if engine == "gpu" else 1,
+                            "EngineConfig.onnxruntime.use_dml": engine == "gpu"})
 
 
 def ocr(image):
     """Text of a PIL image, one space between lines."""
     global _ocr
-    import cv2
     import numpy
-    from rapidocr import RapidOCR
 
     pixels = numpy.asarray(image.convert("RGB"))[:, :, ::-1]  # RapidOCR expects BGR
-    try:
-        if _ocr is None:
-            cv2.setNumThreads(1)
-            _ocr = RapidOCR(params=OCR_OPTIONS)
-        return " ".join(_ocr(pixels).txts or ())
-    except Exception:
-        if not OCR_OPTIONS.get("EngineConfig.onnxruntime.use_dml"):
-            raise
-        # Out of video memory or a driver reset: this worker carries on with the CPU
-        OCR_OPTIONS["EngineConfig.onnxruntime.use_dml"] = False
-        _ocr = RapidOCR(params=OCR_OPTIONS)
-        return " ".join(_ocr(pixels).txts or ())
+    while True:
+        try:
+            _ocr = _ocr or _load(_engines[0])
+            return " ".join(_ocr(pixels).txts or ())
+        except Exception:
+            # Out of video memory, a driver reset, an unsupported CPU: go on with the next engine
+            if len(_engines) == 1:
+                raise
+            _ocr = None
+            del _engines[0]
+
+
+def seconds_per_image(engine):
+    """Time one worker needs for a typical picture, after warming up. Used to pick GPU or CPU."""
+    import time
+
+    import numpy
+    from PIL import Image, ImageDraw, ImageFont
+
+    image = Image.new("RGB", (1000, 420), "white")
+    font = ImageFont.load_default(28)
+    for i in range(7):
+        ImageDraw.Draw(image).text((30, 20 + i * 55), "Sample text 0123456789 " * (1 + i % 3), "black", font)
+    pixels = numpy.asarray(image)
+    run = _load(engine)
+    run(pixels)
+    start = time.perf_counter()
+    for _ in range(3):
+        run(pixels)
+    return (time.perf_counter() - start) / 3
 
 
 def read_image(f, with_ocr):

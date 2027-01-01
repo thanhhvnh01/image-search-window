@@ -30,7 +30,8 @@ Bấm **Dừng** lúc nào cũng được, lần sau bấm **Quét** sẽ làm t
 - **Mặc định:** không phân biệt hoa thường và dấu (`hoa don` ra `Hóa Đơn`), khớp cả giữa từ.
 - **Tìm trong:** tick **Tên file**, **Nội dung trong file**, hoặc cả hai.
 - **Khớp chính xác:** đúng dấu, nguyên từ. Chữ OCR sai dấu sẽ bị sót ở chế độ này.
-- **GPU:** tự dùng card đồ họa nếu có, không có thì chạy bằng CPU và quét ảnh chậm hơn.
+- **GPU hay CPU:** app tự đo và chọn cái nhanh hơn trên máy bạn, hiện ở dòng trạng thái khi quét.
+- **Máy yếu:** ở hàng **Chỉ quét**, bỏ tick **Ảnh** để quét tài liệu trước, quét ảnh sau khi rảnh máy.
 - **Quyền admin:** chỉ để liệt kê nhanh file khi quét cả ổ NTFS. Từ chối thì app duyệt thư mục bình thường.
 
 ## Giới hạn

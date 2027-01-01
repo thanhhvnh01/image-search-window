@@ -2,6 +2,7 @@
 
 Every finished file is saved, so stopping and starting again simply continues.
 """
+import ctypes
 import hashlib
 import multiprocessing as mp
 import os
@@ -17,6 +18,31 @@ import scan
 def file_hash(path):
     with open(scan.long_path(path), "rb") as f:
         return hashlib.file_digest(f, "blake2b").digest()[:16]
+
+
+def cpu_worker_count():
+    """Half the logical cores, but no more workers than free memory can hold."""
+    class MemoryStatus(ctypes.Structure):
+        _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
+            (name, ctypes.c_ulonglong) for name in ("total", "free", "total_page", "free_page",
+                                                    "total_virtual", "free_virtual", "extended")]
+
+    memory = MemoryStatus(length=ctypes.sizeof(MemoryStatus))
+    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(memory))
+    return max(1, min((os.cpu_count() or 2) // 2, memory.free // (800 << 20)))
+
+
+def gpu_is_faster(gpu_workers, cpu_workers):
+    """Measure both: an integrated GPU is often slower than the CPU next to it."""
+    def measure(engine):
+        # in a throw-away process, because a bad graphics driver can crash it
+        with ProcessPoolExecutor(1) as pool:
+            return pool.submit(extract.seconds_per_image, engine).result()
+
+    try:
+        return measure("gpu") / gpu_workers < measure("openvino") / cpu_workers
+    except Exception:  # no usable GPU
+        return False
 
 
 def under(path, root):
@@ -161,24 +187,26 @@ def update(con, roots, kinds, use_admin=False, hwnd=None, report=lambda *a: None
                 digest = file_hash(job[0])
             except OSError as e:
                 done += 1
-                store(job, ("", False, str(e), True), None, done, total, "ocr")
+                store(job, ("", False, str(e), True), None, done, total, phase)
                 continue
             twin = con.execute("SELECT path, body FROM files WHERE hash=? AND state=?",
                                (digest, db.DONE)).fetchone()
             if twin:
                 text = twin[1][len(db.clean(os.path.basename(twin[0]) + " |")):]
                 done += 1
-                store(job, (text, False, None, False), digest, done, total, "ocr")
+                store(job, (text, False, None, False), digest, done, total, phase)
                 continue
             digests[job[0]] = digest
             yield job
 
-    if gpu is None:
-        gpu = extract.has_gpu()
-    workers = min(len(pending), 3 if gpu else max(1, cores // 2))
+    gpu_workers, cpu_workers = 3, cpu_worker_count()
+    if gpu is None:  # measuring takes some seconds, not worth it for a handful of images
+        gpu = total > 100 and gpu_is_faster(gpu_workers, cpu_workers)
+    phase = "ocr_gpu" if gpu else "ocr_cpu"
+    workers = min(total, gpu_workers if gpu else cpu_workers)
     for job, result in run_pool(need_ocr(), True, workers, (gpu,), stopped):
         done += 1
-        store(job, result, digests.pop(job[0]), done, total, "ocr")
+        store(job, result, digests.pop(job[0]), done, total, phase)
     if not stopped():
         drop(maybe_moved)
 

@@ -135,7 +135,7 @@ class Index(unittest.TestCase):
     def test_stop_then_resume(self):
         for i in range(4):
             picture(f"Phiếu số {i}").save(self.file(f"{i}.png"))
-        self.update(stopped=lambda: any(e[0] == "ocr" and e[1] >= 1 for e in self.events))
+        self.update(stopped=lambda: any(e[0].startswith("ocr") and e[1] >= 1 for e in self.events))
         waiting = self.con.execute("SELECT count(*) FROM files WHERE state=?", (db.PENDING_OCR,)).fetchone()[0]
         self.assertGreater(waiting, 0)
         self.update()
@@ -146,6 +146,17 @@ def crash(path, kind, with_ocr):
     if "bad" in path:
         os._exit(1)
     return path, False, None, False
+
+
+class Engine(unittest.TestCase):
+    def test_cpu_uses_openvino_with_bounded_memory(self):
+        import extract
+        from rapidocr.inference_engine.openvino.device_config import CPUConfig
+
+        extract.init_worker(gpu=False)
+        self.assertIn("Phiếu thu", extract.ocr(picture("Phiếu thu")))
+        self.assertEqual(extract._engines[0], "openvino")  # did not fall back to the slow engine
+        self.assertEqual(CPUConfig({}).get_config()["CPU_RUNTIME_CACHE_CAPACITY"], "0")
 
 
 class Pool(unittest.TestCase):

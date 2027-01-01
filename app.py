@@ -16,7 +16,9 @@ import scan
 
 LABELS = {"image": "Ảnh", "pdf": "PDF", "docx": "Word", "xlsx": "Excel", "csv": "CSV"}
 PHASES = {"list": "Đang tìm file: {0}", "text": "Bước 1/2, đọc tài liệu: {0}/{1}",
-          "ocr": "Bước 2/2, đọc chữ trong ảnh: {0}/{1}"}
+          "ocr": "Bước 2/2, chuẩn bị đọc {1} ảnh…",
+          "ocr_cpu": "Bước 2/2, đọc chữ trong ảnh bằng CPU: {0}/{1}",
+          "ocr_gpu": "Bước 2/2, đọc chữ trong ảnh bằng GPU: {0}/{1}"}
 
 
 def time_left(samples, total):
@@ -36,7 +38,7 @@ class App(tk.Tk):
         super().__init__()
         self.title("Image Search")
         self.geometry("1000x640")
-        self.minsize(760, 420)
+        self.minsize(820, 520)
         self.worker = self.stop_event = self.events = None
         self.results = queue.Queue()
         self.search_id = 0
@@ -48,49 +50,41 @@ class App(tk.Tk):
 
     def _build(self):
         pad = {"padx": 6, "pady": 4}
-        top = ttk.Frame(self, padding=8)
-        top.pack(fill="x")
-        top.columnconfigure(1, weight=1)
 
-        ttk.Label(top, text="Từ cần tìm:").grid(row=0, column=0, sticky="w", **pad)
-        self.query = ttk.Entry(top, font=("Segoe UI", 12))
+        find = ttk.LabelFrame(self, text="Tìm kiếm", padding=4)
+        find.pack(fill="x", padx=8, pady=(8, 4))
+        find.columnconfigure(1, weight=1)
+        ttk.Label(find, text="Từ cần tìm:", width=11).grid(row=0, column=0, sticky="w", **pad)
+        self.query = ttk.Entry(find, font=("Segoe UI", 12))
         self.query.grid(row=0, column=1, sticky="ew", **pad)
         self.query.bind("<Return>", lambda _: self.search())
         self.query.focus()
-        ttk.Button(top, text="Tìm", command=self.search).grid(row=0, column=2, **pad)
-
-        ttk.Label(top, text="Tìm trong:").grid(row=1, column=0, sticky="w", **pad)
-        options = ttk.Frame(top)
-        options.grid(row=1, column=1, columnspan=3, sticky="w")
+        ttk.Button(find, text="Tìm", command=self.search).grid(row=0, column=2, **pad)
+        ttk.Label(find, text="Tìm trong:").grid(row=1, column=0, sticky="w", **pad)
+        options = ttk.Frame(find)
+        options.grid(row=1, column=1, columnspan=2, sticky="w")
         self.in_names = tk.BooleanVar(value=True)
         self.in_content = tk.BooleanVar(value=True)
         self.exact = tk.BooleanVar()
         for text, var in (("Tên file", self.in_names), ("Nội dung trong file", self.in_content),
                           ("Khớp chính xác (đúng dấu, nguyên từ)", self.exact)):
             ttk.Checkbutton(options, text=text, variable=var).pack(side="left", **pad)
+        self.find_kinds = self._kind_row(find, 2, "Loại file:")
 
-        ttk.Label(top, text="Loại file:").grid(row=2, column=0, sticky="w", **pad)
-        kinds = ttk.Frame(top)
-        kinds.grid(row=2, column=1, columnspan=3, sticky="w")
-        self.all_kinds = tk.BooleanVar(value=True)
-        ttk.Checkbutton(kinds, text="Tất cả", variable=self.all_kinds, command=self._toggle_all
-                        ).pack(side="left", **pad)
-        self.kinds = {kind: tk.BooleanVar(value=True) for kind in LABELS}
-        for kind, var in self.kinds.items():
-            ttk.Checkbutton(kinds, text=LABELS[kind], variable=var, command=self._sync_all
-                            ).pack(side="left", **pad)
-
-        ttk.Label(top, text="Nơi quét:").grid(row=3, column=0, sticky="w", **pad)
-        self.where = ttk.Entry(top)
+        scan_box = ttk.LabelFrame(self, text="Quét file vào index", padding=4)
+        scan_box.pack(fill="x", padx=8, pady=4)
+        scan_box.columnconfigure(1, weight=1)
+        ttk.Label(scan_box, text="Nơi quét:", width=11).grid(row=0, column=0, sticky="w", **pad)
+        self.where = ttk.Entry(scan_box)
         self.where.insert(0, os.path.expanduser("~"))
-        self.where.grid(row=3, column=1, sticky="ew", **pad)
-        places = ttk.Frame(top)
-        places.grid(row=3, column=2, columnspan=2, sticky="w")
+        self.where.grid(row=0, column=1, sticky="ew", **pad)
+        places = ttk.Frame(scan_box)
+        places.grid(row=0, column=2)
         ttk.Button(places, text="Chọn thư mục…", command=self._browse).pack(side="left", **pad)
         ttk.Button(places, text="Toàn máy", command=self._whole_pc).pack(side="left", **pad)
-
-        actions = ttk.Frame(top)
-        actions.grid(row=4, column=1, columnspan=3, sticky="w")
+        self.scan_kinds = self._kind_row(scan_box, 1, "Chỉ quét:")
+        actions = ttk.Frame(scan_box)
+        actions.grid(row=2, column=1, columnspan=2, sticky="w")
         self.scan_button = ttk.Button(actions, text="Quét", command=self._toggle_scan)
         self.scan_button.pack(side="left", **pad)
         self.admin = tk.BooleanVar(value=True)
@@ -130,18 +124,31 @@ class App(tk.Tk):
         self.status.pack(side="right", **pad)
 
     # --- options ---
-    def _toggle_all(self):
-        for var in self.kinds.values():
-            var.set(self.all_kinds.get())
+    def _kind_row(self, parent, row, label):
+        """A row of file-type ticks with "all". Returns {kind: BooleanVar}."""
+        ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", padx=6, pady=4)
+        frame = ttk.Frame(parent)
+        frame.grid(row=row, column=1, columnspan=2, sticky="w")
+        every = tk.BooleanVar(value=True)
+        kinds = {kind: tk.BooleanVar(value=True) for kind in LABELS}
 
-    def _sync_all(self):
-        self.all_kinds.set(all(var.get() for var in self.kinds.values()))
+        def set_all():
+            for var in kinds.values():
+                var.set(every.get())
 
-    def _selected_kinds(self):
-        kinds = [kind for kind, var in self.kinds.items() if var.get()]
-        if not kinds:
-            messagebox.showinfo("Image Search", "Hãy chọn ít nhất một loại file.")
+        def sync():
+            every.set(all(var.get() for var in kinds.values()))
+
+        ttk.Checkbutton(frame, text="Tất cả", variable=every, command=set_all).pack(side="left", padx=6)
+        for kind, var in kinds.items():
+            ttk.Checkbutton(frame, text=LABELS[kind], variable=var, command=sync).pack(side="left", padx=6)
         return kinds
+
+    def _selected(self, kinds):
+        chosen = [kind for kind, var in kinds.items() if var.get()]
+        if not chosen:
+            messagebox.showinfo("Image Search", "Hãy chọn ít nhất một loại file.")
+        return chosen
 
     def _browse(self):
         folder = filedialog.askdirectory(initialdir=self.where.get().split(";")[0])
@@ -157,7 +164,7 @@ class App(tk.Tk):
 
     # --- search ---
     def search(self):
-        kinds = self._selected_kinds()
+        kinds = self._selected(self.find_kinds)
         if not kinds or not self.query.get().strip():
             return
         if not self.in_names.get() and not self.in_content.get():
@@ -219,7 +226,7 @@ class App(tk.Tk):
         if missing or not roots:
             messagebox.showerror("Image Search", "Không tìm thấy thư mục:\n" + "\n".join(missing))
             return
-        kinds = self._selected_kinds()
+        kinds = self._selected(self.scan_kinds)
         if not kinds:
             return
         self.events, self.stop_event = mp.Queue(), mp.Event()
